@@ -177,6 +177,72 @@ def crop_face(xyz, pixels=None, box=None, image_size=None, grid=None, face_radiu
     return face, nose
 
 
+# Cleaning defaults (see ``clean_cloud``); spacing-relative, so they work in any unit.
+DEFAULT_CLEAN = dict(
+    outlier_k=8, outlier_std=3.0,   # statistical outliers: mean distance to 8 neighbours > mean + 3 std
+    component_radius=4.0,           # keep the largest piece connected at 4 x the median point spacing
+    spike_k=16, spike_sigma=3.0,    # spikes: further than 3 robust std from the local plane of 16 neighbours
+    smooth_iterations=1,            # passes moving each point towards its local plane (0 = off)
+    smooth_k=10, smooth_step=0.5)   # neighbours per plane; fraction of the distance moved (gentle)
+
+
+def local_planes(xyz, k):
+    """Neighbour means and unit normals of the plane fitted to each point's k neighbours."""
+    from scipy.spatial import cKDTree
+    _, nbrs = cKDTree(xyz).query(xyz, k=min(k, len(xyz)))
+    mean = xyz[nbrs].mean(axis=1)
+    pts = xyz[nbrs] - mean[:, None]
+    _, evecs = np.linalg.eigh(np.einsum("nki,nkj->nij", pts, pts))
+    return mean, evecs[:, :, 0]
+
+
+def clean_cloud(xyz, outlier_k=8, outlier_std=2.0, component_radius=4.0, spike_k=16, spike_sigma=3.0,
+                smooth_iterations=1, smooth_k=10, smooth_step=0.5):
+    """Remove outliers, floating fragments and spikes, then lightly smooth.
+
+    Returns ``(clean xyz, report)`` where ``report`` counts the points removed by
+    each step. Steps:
+
+    1. statistical outliers (``remove_outliers``);
+    2. everything but the largest connected piece, with points linked when closer
+       than ``component_radius`` x the median point spacing (hair, shoulders,
+       floating noise);
+    3. spikes: points further from the plane fitted to their ``spike_k``
+       neighbours than ``spike_sigma`` robust standard deviations;
+    4. ``smooth_iterations`` passes moving each point ``smooth_step`` of the way onto
+       the plane of its ``smooth_k`` neighbours, which reduces sensor noise in depth
+       while keeping the face shape.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    report = {}
+    n = len(xyz)
+    xyz = remove_outliers(xyz, outlier_k, outlier_std)
+    report["outliers"] = n - len(xyz)
+
+    n = len(xyz)
+    d, _ = cKDTree(xyz).query(xyz, k=2)
+    spacing = np.median(d[:, 1])
+    pairs = cKDTree(xyz).query_pairs(component_radius * spacing, output_type="ndarray")
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+    _, label = connected_components(graph, directed=False)
+    xyz = xyz[label == np.argmax(np.bincount(label))]
+    report["fragments"] = n - len(xyz)
+
+    n = len(xyz)
+    mean, normal = local_planes(xyz, spike_k)
+    residual = ((xyz - mean) * normal).sum(axis=1)
+    sigma = 1.4826 * np.median(np.abs(residual)) + 1e-12
+    xyz = xyz[np.abs(residual) <= spike_sigma * sigma]
+    report["spikes"] = n - len(xyz)
+
+    for _ in range(smooth_iterations):
+        mean, normal = local_planes(xyz, smooth_k)
+        xyz = xyz - smooth_step * ((xyz - mean) * normal).sum(axis=1, keepdims=True) * normal
+    return xyz, report
+
+
 # ---------------------------------------------------------------------------
 # Geometry
 # ---------------------------------------------------------------------------
@@ -196,24 +262,28 @@ def normals_curvature(xyz, k=20, viewpoint=(0.0, 0.0, 0.0)):
 
 
 def raw_to_cloud(points_path, image_size=None, box=None, num_points=2048, face_radius_mm=95.0,
-                 curvature_k=20, camera="opencv", crop="auto", seed=None):
+                 curvature_k=20, camera="opencv", crop="auto", clean=None, seed=None):
     """Full preprocessing of one scan -> float32 ``[num_points, 7]``. Raises ValueError on failure.
 
     ``crop``: "camera" (crop the face out of a camera cloud), "none" (the cloud is
     already the face) or "auto" (decide with ``looks_precropped``).
+    ``clean``: None, or keyword arguments for ``clean_cloud`` (e.g. ``DEFAULT_CLEAN``),
+    applied before normals and curvature are computed.
     """
     xyz, pixels, grid = load_raw_points(points_path, image_size)
     if crop == "auto":
         crop = "none" if looks_precropped(xyz) else "camera"
     if crop == "camera":
         face, _ = crop_face(xyz, pixels, box, image_size, grid, face_radius_mm)
+        if clean is not None:
+            face, _ = clean_cloud(face, **clean)
         if len(face) < num_points // 2:
             raise ValueError("face crop has only {} points (< {})".format(len(face), num_points // 2))
         normals, curvature = normals_curvature(face, curvature_k)   # camera at the origin
         rot = CAMERA_TO_FACE[camera]
         face, normals = face @ rot.T, normals @ rot.T
     else:
-        face = remove_outliers(xyz)
+        face = clean_cloud(xyz, **clean)[0] if clean is not None else remove_outliers(xyz)
         if len(face) < num_points // 2:
             raise ValueError("cloud has only {} valid points (< {})".format(len(face), num_points // 2))
         far = face.mean(axis=0) + np.array([0.0, 0.0, 1e3]) * np.ptp(face, axis=0).max()
