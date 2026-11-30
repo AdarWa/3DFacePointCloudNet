@@ -62,6 +62,16 @@ def orient_cloud(cloud, rotation):
     return out
 
 
+def face_profile(xyz, bins=20):
+    """Up/down-sensitive signature of a unit-sphere face: width and forward-most depth per
+    height band (bottom to top). Comparing it with a reference dataset's median profile tells
+    which of ``ORIENTATIONS`` turns a cloud upright."""
+    band = np.clip(np.digitize(xyz[:, 1], np.linspace(-1, 1, bins + 1)) - 1, 0, bins - 1)
+    width = np.array([np.ptp(xyz[band == b, 0]) if (band == b).sum() > 5 else 0.0 for b in range(bins)])
+    front = np.array([xyz[band == b, 2].max() if (band == b).sum() > 5 else xyz[:, 2].min() for b in range(bins)])
+    return np.concatenate([width, front])
+
+
 def looks_precropped(xyz):
     """True if the cloud is centred on the origin, i.e. already cropped and normalised.
 
