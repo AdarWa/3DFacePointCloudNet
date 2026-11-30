@@ -7,18 +7,22 @@ matching ``..._color.png``. A points file may be
 * flat and organized: ``[H * W, 3+]`` where H, W is the colour image size;
 * unorganized: ``[N, 3+]``.
 
-Only the first three columns (x, y, z in camera coordinates) are used. Invalid
-points (NaN / inf / all zero) are dropped. The pipeline (``raw_to_cloud``):
+Only the first three columns (x, y, z) are used. Invalid points (NaN / inf / all
+zero) are dropped. Two kinds of input are handled by ``raw_to_cloud``:
 
-1. crop the face: if the points are organized and a 2D face box is given (from the
-   colour image), keep the points inside the box; then keep the points within
-   ``face_radius_mm`` of the nose tip (the valid point closest to the camera);
-2. remove isolated outlier points;
-3. estimate normals (oriented towards the camera) and PCL-style curvature
-   (surface variation) from the ``curvature_k`` nearest neighbours;
-4. rotate from camera coordinates into the face frame used for training
-   (nose towards +z, y up);
-5. centre, scale into the unit sphere and sample ``num_points`` points.
+* **camera clouds** (the scene as the depth camera saw it, camera at the origin):
+  1. crop the face: if the points are organized and a 2D face box is given (from
+     the colour image), keep the points inside the box; then keep the points
+     within ``face_radius_mm`` of the nose tip (the valid point closest to the
+     camera);
+  2. remove isolated outlier points;
+  3. estimate normals (oriented towards the camera) and PCL-style curvature;
+  4. rotate from camera coordinates into the face frame (nose towards +z, y up);
+* **pre-cropped clouds** (already just the face, centred on the origin): normals
+  (oriented towards +z) and curvature only; the axes are kept as they are, so the
+  orientation has to be checked separately (see ``ORIENTATIONS``).
+
+Both then get centred, scaled into the unit sphere and sampled to ``num_points``.
 """
 from __future__ import absolute_import, division, print_function
 
@@ -37,6 +41,35 @@ CAMERA_TO_FACE = {
     "opencv": np.diag([1.0, -1.0, -1.0]),   # x right, y down, z forward (RealSense, Kinect, OpenCV)
     "opengl": np.eye(3),                    # x right, y up, z towards the viewer
 }
+
+# Candidate orientations for pre-cropped clouds whose axes are unknown: the four
+# 180-degree turns. The right one makes the face look like the training data.
+ORIENTATIONS = {
+    "as stored": np.diag([1.0, 1.0, 1.0]),
+    "turned about x": np.diag([1.0, -1.0, -1.0]),
+    "turned about y": np.diag([-1.0, 1.0, -1.0]),
+    "turned about z": np.diag([-1.0, -1.0, 1.0]),
+}
+
+
+def orient_cloud(cloud, rotation):
+    """Apply a rotation to an ``[N, 7]`` cloud (array or tensor); normals keep pointing to +z."""
+    rot = np.asarray(rotation, dtype=np.float32)
+    out = cloud.copy() if isinstance(cloud, np.ndarray) else cloud.clone()
+    r = rot if isinstance(cloud, np.ndarray) else out.new_tensor(rot)
+    out[:, 0:3] = cloud[:, 0:3] @ r.T
+    out[:, 3:6] = cloud[:, 3:6] @ r.T * (1.0 if rot[2, 2] > 0 else -1.0)
+    return out
+
+
+def looks_precropped(xyz):
+    """True if the cloud is centred on the origin, i.e. already cropped and normalised.
+
+    A camera cloud is never centred on the origin: the camera sits there and the
+    scene lies in front of it.
+    """
+    centre = xyz.mean(axis=0)
+    return np.linalg.norm(centre) < 0.25 * np.linalg.norm(xyz - centre, axis=1).max()
 
 
 # ---------------------------------------------------------------------------
@@ -163,15 +196,28 @@ def normals_curvature(xyz, k=20, viewpoint=(0.0, 0.0, 0.0)):
 
 
 def raw_to_cloud(points_path, image_size=None, box=None, num_points=2048, face_radius_mm=95.0,
-                 curvature_k=20, camera="opencv", seed=None):
-    """Full preprocessing of one raw scan -> float32 ``[num_points, 7]``. Raises ValueError on failure."""
+                 curvature_k=20, camera="opencv", crop="auto", seed=None):
+    """Full preprocessing of one scan -> float32 ``[num_points, 7]``. Raises ValueError on failure.
+
+    ``crop``: "camera" (crop the face out of a camera cloud), "none" (the cloud is
+    already the face) or "auto" (decide with ``looks_precropped``).
+    """
     xyz, pixels, grid = load_raw_points(points_path, image_size)
-    face, _ = crop_face(xyz, pixels, box, image_size, grid, face_radius_mm)
-    if len(face) < num_points // 2:
-        raise ValueError("face crop has only {} points (< {})".format(len(face), num_points // 2))
-    normals, curvature = normals_curvature(face, curvature_k)   # camera at the origin
-    rot = CAMERA_TO_FACE[camera]
-    face, normals = face @ rot.T, normals @ rot.T
+    if crop == "auto":
+        crop = "none" if looks_precropped(xyz) else "camera"
+    if crop == "camera":
+        face, _ = crop_face(xyz, pixels, box, image_size, grid, face_radius_mm)
+        if len(face) < num_points // 2:
+            raise ValueError("face crop has only {} points (< {})".format(len(face), num_points // 2))
+        normals, curvature = normals_curvature(face, curvature_k)   # camera at the origin
+        rot = CAMERA_TO_FACE[camera]
+        face, normals = face @ rot.T, normals @ rot.T
+    else:
+        face = remove_outliers(xyz)
+        if len(face) < num_points // 2:
+            raise ValueError("cloud has only {} valid points (< {})".format(len(face), num_points // 2))
+        far = face.mean(axis=0) + np.array([0.0, 0.0, 1e3]) * np.ptp(face, axis=0).max()
+        normals, curvature = normals_curvature(face, curvature_k, viewpoint=far)   # towards +z
     face = face - face.mean(axis=0)
     face = face / np.linalg.norm(face, axis=1).max()
     if seed is None:
