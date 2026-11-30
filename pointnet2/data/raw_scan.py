@@ -262,13 +262,15 @@ def normals_curvature(xyz, k=20, viewpoint=(0.0, 0.0, 0.0)):
 
 
 def raw_to_cloud(points_path, image_size=None, box=None, num_points=2048, face_radius_mm=95.0,
-                 curvature_k=20, camera="opencv", crop="auto", clean=None, seed=None):
+                 curvature_k=20, camera="opencv", crop="auto", clean=None, rotation=None, seed=None):
     """Full preprocessing of one scan -> float32 ``[num_points, 7]``. Raises ValueError on failure.
 
     ``crop``: "camera" (crop the face out of a camera cloud), "none" (the cloud is
     already the face) or "auto" (decide with ``looks_precropped``).
     ``clean``: None, or keyword arguments for ``clean_cloud`` (e.g. ``DEFAULT_CLEAN``),
     applied before normals and curvature are computed.
+    ``rotation``: optional 3x3 rotation applied at the end (e.g. one of ``ORIENTATIONS``
+    to turn pre-cropped faces upright); normals keep pointing towards +z.
     """
     xyz, pixels, grid = load_raw_points(points_path, image_size)
     if crop == "auto":
@@ -288,6 +290,9 @@ def raw_to_cloud(points_path, image_size=None, box=None, num_points=2048, face_r
             raise ValueError("cloud has only {} valid points (< {})".format(len(face), num_points // 2))
         far = face.mean(axis=0) + np.array([0.0, 0.0, 1e3]) * np.ptp(face, axis=0).max()
         normals, curvature = normals_curvature(face, curvature_k, viewpoint=far)   # towards +z
+    if rotation is not None:
+        rot = np.asarray(rotation, dtype=np.float64)
+        face, normals = face @ rot.T, normals @ rot.T * (1.0 if rot[2, 2] > 0 else -1.0)
     face = face - face.mean(axis=0)
     face = face / np.linalg.norm(face, axis=1).max()
     if seed is None:
