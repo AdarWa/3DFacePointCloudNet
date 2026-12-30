@@ -10,7 +10,7 @@ import torch.nn.functional as F
 from sklearn import metrics as skm
 from torch.utils.data import DataLoader
 
-from pointnet2.data.TripletNpyFaceDataset import SingleScanNpyDataset
+from pointnet2.utils.datasets import SingleScanNpyDataset
 
 
 # ---------------------------------------------------------------------------

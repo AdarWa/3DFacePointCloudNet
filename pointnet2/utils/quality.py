@@ -32,7 +32,7 @@ DEFAULT_RULES = dict(
 )
 
 
-def scan_stats(path, nn_sample=1024, seed=0):
+def scan_stats(path):
     """Measurements of one scan file; ``error`` is non-empty if it cannot be used at all."""
     out = {"path": path, "error": ""}
     try:
@@ -40,6 +40,14 @@ def scan_stats(path, nn_sample=1024, seed=0):
     except Exception as e:  # truncated / empty / not a .npy
         out["error"] = "unreadable ({})".format(type(e).__name__)
         return out
+    out.update(cloud_stats(a))
+    return out
+
+
+def cloud_stats(a, nn_sample=1024, seed=0):
+    """The same measurements for a cloud already in memory."""
+    a = np.asarray(a)
+    out = {"error": ""}
     if a.ndim != 2 or a.shape[1] != 7 or len(a) < 16:
         out["error"] = "bad shape {}".format(a.shape)
         return out

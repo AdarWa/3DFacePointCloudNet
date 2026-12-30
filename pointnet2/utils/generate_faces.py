@@ -1,7 +1,6 @@
 """Generate synthetic training faces from the Basel Face Model 2017 (pure Python).
 
-This replaces the MATLAB (``Data/GenerateTrainData.m``) + PCL steps of the
-original pipeline. For every synthetic subject a random shape coefficient vector
+This replaces the MATLAB + PCL steps of the original pipeline. For every synthetic subject a random shape coefficient vector
 is drawn, and for every scan of that subject a random expression; the resulting
 mesh gets per-vertex normals and PCL-style curvature, is subsampled to a fixed
 number of points and written as::
@@ -11,12 +10,11 @@ number of points and written as::
         3-5 unit normals
         6   curvature = surface variation l0 / (l0 + l1 + l2)  (raw, like PCL)
 
-This is exactly the format read by ``TripletNpyFaceDataset`` and therefore by
-both ``train_cls`` and ``train_triplet``.
+This is the format read by ``pointnet2.utils.datasets``.
 
 Example
 -------
-python -m pointnet2.data.generate_faces \
+python -m pointnet2.utils.generate_faces \
     --bfm Data/model2017-1_face12_nomouth.h5 --out Data/synthetic \
     --num_subjects 1000 --scans_per_subject 20 --workers 8
 
@@ -71,7 +69,7 @@ def parse_args(argv=None):
     p.add_argument("--normalize", choices=["unit_sphere", "nose_mm100"],
                    default="unit_sphere",
                    help="unit_sphere: zero-mean, max radius 1 (matches the real-data "
-                        ".npy format used by train_triplet). nose_mm100: nose tip at "
+                        ".npy format used by the notebooks). nose_mm100: nose tip at "
                         "the origin and mm / 100 (the original paper's .bcnc format)")
     p.add_argument("--nose_index", type=int, default=BFM_NOSE_TIP,
                    help="Nose-tip vertex index (0-based) for --normalize nose_mm100")
